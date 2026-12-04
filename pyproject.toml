@@ -9,7 +9,7 @@ description = "Korean hybrid search for PostgreSQL: morpheme-aware keyword searc
 readme = "README.md"
 license = "MIT"
 authors = [{ name = "Rion Hwang" }]
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
     "kiwipiepy>=0.18",
     "psycopg>=3.1",

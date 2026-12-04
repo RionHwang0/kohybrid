@@ -33,7 +33,7 @@ Neon) where custom text search parsers cannot be installed.
 pip install "kohybrid[binary]"   # psycopg binary build included
 ```
 
-Requires Python 3.9+, PostgreSQL with the `vector` extension available for
+Requires Python 3.10+, PostgreSQL with the `vector` extension available for
 vector or hybrid search (keyword-only stores need nothing extra).
 
 ## Quick start
