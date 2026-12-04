@@ -4,7 +4,7 @@ Korean hybrid search for PostgreSQL: morpheme-aware BM25 keyword search plus
 [pgvector](https://github.com/pgvector/pgvector) vector search, fused with
 Reciprocal Rank Fusion in a single SQL query.
 
-[한국어 설명](#한국어)
+[한국어 설명](#한국어) · [Write-up (Korean): design and benchmark](https://ai-dev.selfdeveloper01.com/posts/korean-hybrid-search-postgresql/)
 
 ## Why
 
@@ -197,4 +197,4 @@ KorQuAD 1.0 기준으로 PostgreSQL 기본 설정보다 Recall@1이 0.720에서 
 올랐습니다. LangChain 리트리버(`kohybrid.langchain.KohybridRetriever`)도
 제공합니다.
 
-버그 제보와 제안은 이슈로 남겨 주세요.
+설계 배경과 벤치마크는 [블로그 글](https://ai-dev.selfdeveloper01.com/posts/korean-hybrid-search-postgresql/)에 정리했습니다. 버그 제보와 제안은 이슈로 남겨 주세요.
