@@ -1,6 +1,6 @@
 # kohybrid
 
-Korean hybrid search for PostgreSQL: morpheme-aware keyword search plus
+Korean hybrid search for PostgreSQL: morpheme-aware BM25 keyword search plus
 [pgvector](https://github.com/pgvector/pgvector) vector search, fused with
 Reciprocal Rank Fusion in a single SQL query.
 
@@ -23,14 +23,16 @@ lexemes in an ordinary `tsvector` column:
 PostgreSQL 16에서 벡터를 검색했습니다  ->  postgresql 16 벡터 검색
 ```
 
-No PostgreSQL extension beyond pgvector is needed, so it works on managed
-databases (RDS, Aurora, Cloud SQL, Azure Database for PostgreSQL, Supabase,
+Keyword results are ranked with BM25, computed inside PostgreSQL from an
+inverted index that triggers keep current. No PostgreSQL extension beyond
+pgvector is needed, so it works on managed databases (RDS, Aurora, Cloud SQL, Azure Database for PostgreSQL, Supabase,
 Neon) where custom text search parsers cannot be installed.
 
 ## Install
 
 ```bash
-pip install "kohybrid[binary]"   # psycopg binary build included
+pip install "kohybrid[binary]"              # psycopg binary build included
+pip install "kohybrid[binary,langchain]"    # plus the LangChain retriever
 ```
 
 Requires Python 3.10+, PostgreSQL with the `vector` extension available for
@@ -74,6 +76,42 @@ Each result carries `vector_rank` and `keyword_rank`, so you can see which
 retriever found it. When a query has no searchable words (for example only
 punctuation), hybrid search falls back to vectors.
 
+### Keyword ranking
+
+`HybridStore(..., ranking="bm25")` is the default. BM25 weighs words that are
+rare in your collection more than common ones (`검색` in every document
+matters less than `형태소분석기` in two). Collection statistics live in three
+helper tables next to yours (`<table>_bm25_terms`, `_bm25_stats`,
+`_bm25_postings`), maintained by statement-level triggers, so rows written
+with plain SQL are counted too. `drop_table()` removes them.
+
+`ranking="ts_rank"` uses PostgreSQL's built-in ranking instead: no helper
+tables and lower latency, slightly lower accuracy (see the benchmark).
+
+Upgrading a table created with kohybrid 0.1:
+
+```python
+HybridStore(conn, "docs", dimensions=1024, embed=embed).enable_bm25()  # once
+```
+
+### LangChain
+
+```python
+from kohybrid import HybridStore
+from kohybrid.langchain import KohybridRetriever
+
+store = HybridStore(conn, "docs", dimensions=1536,
+                    embed=embeddings.embed_documents, embed_query=embeddings.embed_query)
+store.create_table()
+retriever = KohybridRetriever(store=store, k=5)      # mode="hybrid" by default
+retriever.add_documents(documents)                    # LangChain Document objects
+docs = retriever.invoke("대한민국에서 제일 높은 산")
+docs = retriever.invoke("서울", mode="keyword", filter={"source": "wiki"})
+```
+
+Returned documents keep their metadata and add `kohybrid_score`,
+`kohybrid_vector_rank` and `kohybrid_keyword_rank`.
+
 ### Use the tokenizer on its own
 
 The tokenizer is independent of the store. Use it with your own schema, or
@@ -97,22 +135,30 @@ own `kiwipiepy.Kiwi` instance: `KoreanTokenizer(kiwi=my_kiwi)`.
 
 Keyword retrieval on [KorQuAD 1.0](https://korquad.github.io/) dev: for each
 of 5,774 questions, find its source paragraph among 964 paragraphs. All
-methods run in the same PostgreSQL 16 database, match any query word, and
-rank with `ts_rank` (normalization 1). Reproduce with
-[`benchmarks/korquad_keyword.py`](benchmarks/korquad_keyword.py).
+methods run in the same PostgreSQL 16 database and match any query word.
+Reproduce with [`benchmarks/korquad_keyword.py`](benchmarks/korquad_keyword.py).
 
-| Method | R@1 | R@5 | R@10 | MRR@10 | Index size | ms/query |
-|---|---|---|---|---|---|---|
-| PostgreSQL `simple` config | 0.720 | 0.848 | 0.877 | 0.775 | — | 0.5 |
-| Character bigrams (pg_bigm-style) | 0.887 | 0.979 | 0.989 | 0.927 | 6.0 MB | 3.0 |
-| **kohybrid morphemes** | **0.882** | **0.970** | **0.981** | **0.921** | **2.9 MB** | **0.8** |
+| Method | R@1 | R@5 | R@10 | MRR@10 |
+|---|---|---|---|---|
+| PostgreSQL `simple` config, `ts_rank` | 0.720 | 0.848 | 0.877 | 0.775 |
+| Character bigrams (pg_bigm-style), `ts_rank` | 0.887 | 0.979 | 0.989 | 0.927 |
+| kohybrid morphemes, `ts_rank` | 0.882 | 0.970 | 0.981 | 0.921 |
+| **kohybrid morphemes, BM25** (default) | **0.896** | **0.980** | **0.988** | **0.934** |
 
-Morpheme search matches character bigrams on accuracy with less than half
-the index size and about 4x faster queries, and is far ahead of PostgreSQL's
-built-in configuration. KorQuAD questions reuse wording from their
-paragraphs, which favors bigrams; datasets with paraphrased queries are
-on the roadmap. Timings depend on hardware. Vector and hybrid results depend
-on your embedding model and are not included here.
+Latency and storage on the same data, measured through
+`HybridStore.search(mode="keyword")` including tokenization:
+
+| Ranking | ms/query | Extra storage |
+|---|---|---|
+| `ts_rank` | 2.9 | none |
+| `bm25` | 9.9 | inverted index, about 1.8x the documents table |
+
+Character bigrams reach similar accuracy to morphemes under `ts_rank` but
+need about twice the index size and were about 4x slower per query in the
+same database. KorQuAD questions reuse wording from their paragraphs, which
+favors bigrams; datasets with paraphrased queries are on the roadmap.
+Timings depend on hardware. Vector and hybrid results depend on your
+embedding model and are not included here.
 
 ## Tests
 
@@ -124,8 +170,7 @@ KOHYBRID_TEST_DSN=postgresql://user:pass@localhost/db pytest   # + PostgreSQL in
 
 ## Roadmap
 
-- BM25 ranking with document frequencies (measured +1.4 points R@1 on KorQuAD)
-- LangChain and LlamaIndex retriever adapters
+- LlamaIndex retriever
 - Async API (`psycopg.AsyncConnection`)
 - Benchmarks with paraphrased Korean queries and hybrid retrieval
 
@@ -144,12 +189,12 @@ pgvector 벡터 검색)을 한 번의 SQL 쿼리로 수행하는 Python 라이�
 PostgreSQL 기본 전문 검색은 띄어쓰기 단위로 단어를 나누기 때문에
 `대한민국에서`와 `대한민국의`를 서로 다른 단어로 봅니다. kohybrid는
 Kiwi 형태소 분석기로 조사·어미를 걷어낸 원형(`대한민국`, `높다`)을
-`tsvector` 컬럼에 저장하고, pgvector 결과와 RRF로 합칩니다. pgvector 외에
-별도 확장이 필요 없어 RDS·Aurora·Cloud SQL·Azure·Supabase 같은 관리형
+`tsvector` 컬럼에 저장하고, pgvector 결과와 RRF로 합칩니다. 키워드 순위는
+PostgreSQL 안에서 BM25로 계산하고, pgvector 외에 별도 확장이 필요 없어 RDS·Aurora·Cloud SQL·Azure·Supabase 같은 관리형
 DB에서도 그대로 쓸 수 있습니다.
 
-KorQuAD 1.0 기준으로 PostgreSQL 기본 설정보다 Recall@1이 0.720에서 0.882로
-올랐고, 바이그램 방식과 비슷한 정확도를 절반 이하의 인덱스 크기와 약 4배
-빠른 속도로 냅니다.
+KorQuAD 1.0 기준으로 PostgreSQL 기본 설정보다 Recall@1이 0.720에서 0.896으로
+올랐습니다. LangChain 리트리버(`kohybrid.langchain.KohybridRetriever`)도
+제공합니다.
 
 버그 제보와 제안은 이슈로 남겨 주세요.

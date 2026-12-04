@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kohybrid"
-version = "0.1.0"
+version = "0.2.0"
 description = "Korean hybrid search for PostgreSQL: morpheme-aware keyword search plus pgvector, fused with RRF"
 readme = "README.md"
 license = "MIT"
@@ -14,7 +14,7 @@ dependencies = [
     "kiwipiepy>=0.18",
     "psycopg>=3.1",
 ]
-keywords = ["korean", "hybrid search", "pgvector", "postgresql", "rag", "full-text search", "kiwi"]
+keywords = ["korean", "hybrid search", "pgvector", "postgresql", "rag", "full-text search", "bm25", "kiwi", "langchain"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -27,7 +27,8 @@ classifiers = [
 
 [project.optional-dependencies]
 binary = ["psycopg[binary]>=3.1"]
-test = ["pytest>=7", "psycopg[binary]>=3.1"]
+langchain = ["langchain-core>=0.3"]
+test = ["pytest>=7", "psycopg[binary]>=3.1", "langchain-core>=0.3"]
 
 [project.urls]
 Homepage = "https://github.com/RionHwang0/kohybrid"

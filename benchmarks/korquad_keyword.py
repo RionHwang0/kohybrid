@@ -7,7 +7,8 @@ use OR-matching of query terms and rank with ts_rank (normalization 1).
 Methods
   simple   PostgreSQL's built-in 'simple' configuration on raw text
   bigram   character bigrams per word (the idea behind pg_bigm-style search)
-  kohybrid morpheme lexemes from kohybrid.KoreanTokenizer
+  kohybrid morpheme lexemes from kohybrid.KoreanTokenizer (ts_rank)
+  kohybrid BM25  HybridStore keyword search with BM25 ranking (end to end)
 
 Usage
   git clone --depth 1 https://github.com/korquad/korquad.github.io
@@ -26,7 +27,7 @@ import time
 
 import psycopg
 
-from kohybrid import KoreanTokenizer, tsquery_literal, tsvector_literal
+from kohybrid import HybridStore, KoreanTokenizer, tsquery_literal, tsvector_literal
 
 
 def bigrams(text: str):
@@ -56,6 +57,29 @@ def evaluate(cur, table, query_sql, query_params, gold, k=10):
     for params, pid in zip(query_params, gold):
         cur.execute(query_sql.format(table=table), (*params, k))
         ranked = [row[0] for row in cur.fetchall()]
+        if pid in ranked:
+            rank = ranked.index(pid) + 1
+            mrr += 1.0 / rank
+            for cutoff in hits:
+                if rank <= cutoff:
+                    hits[cutoff] += 1
+    elapsed = time.perf_counter() - started
+    n = len(gold)
+    return {
+        "R@1": hits[1] / n,
+        "R@5": hits[5] / n,
+        "R@10": hits[10] / n,
+        "MRR@10": mrr / n,
+        "ms/query": 1000 * elapsed / n,
+    }
+
+
+def evaluate_store(store, texts, gold, k=10):
+    hits = {1: 0, 5: 0, 10: 0}
+    mrr = 0.0
+    started = time.perf_counter()
+    for text, pid in zip(texts, gold):
+        ranked = [int(r.id) for r in store.search(text, k=k, mode="keyword")]
         if pid in ranked:
             rank = ranked.index(pid) + 1
             mrr += 1.0 / rank
@@ -133,6 +157,15 @@ def main():
                 gold,
             ),
         }
+
+        store = HybridStore(conn, "kohybrid_bench_bm25", tokenizer=tokenizer)
+        store.drop_table()
+        store.create_table()
+        try:
+            store.add(paragraphs, ids=[str(pid) for pid in range(len(paragraphs))])
+            results["kohybrid BM25 (HybridStore)"] = evaluate_store(store, texts, gold)
+        finally:
+            store.drop_table()
 
     print()
     print("| Method | R@1 | R@5 | R@10 | MRR@10 | ms/query |")
