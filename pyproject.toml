@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kohybrid"
-version = "0.2.0"
+version = "0.2.1"
 description = "Korean hybrid search for PostgreSQL: morpheme-aware keyword search plus pgvector, fused with RRF"
 readme = "README.md"
 license = "MIT"

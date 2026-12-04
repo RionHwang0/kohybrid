@@ -74,3 +74,25 @@ def test_tsquery_literal():
     assert tsquery_literal([]) == ""
     with pytest.raises(ValueError):
         tsquery_literal(["a"], "!")
+
+
+def test_tokenizer_import_does_not_need_psycopg():
+    """The tokenizer must work on machines without the PostgreSQL client library."""
+    import subprocess
+    import sys
+    import textwrap
+
+    code = textwrap.dedent(
+        """
+        import sys
+        class Block:
+            def find_spec(self, name, path=None, target=None):
+                if name == "psycopg" or name.startswith("psycopg."):
+                    raise ImportError("blocked")
+        sys.meta_path.insert(0, Block())
+        from kohybrid import KoreanTokenizer, tsvector_literal
+        assert KoreanTokenizer().tokenize("예산을") == ["예산"]
+        assert "psycopg" not in sys.modules
+        """
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)

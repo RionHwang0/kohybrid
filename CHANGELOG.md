@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- `import kohybrid` no longer imports psycopg. `KoreanTokenizer` and the
+  literal helpers now work on machines without the PostgreSQL client library;
+  `HybridStore` loads psycopg when it is first used.
+
 ## 0.2.0
 
 - BM25 keyword ranking, now the default (`ranking="bm25"`). Document

@@ -1,8 +1,12 @@
 """Korean hybrid search (morpheme keyword search + pgvector) for PostgreSQL."""
 
+from typing import TYPE_CHECKING
+
 from .pgtext import tsquery_literal, tsvector_literal
-from .store import HybridStore, SearchResult
 from .tokenizer import KoreanTokenizer
+
+if TYPE_CHECKING:
+    from .store import HybridStore, SearchResult
 
 __all__ = [
     "HybridStore",
@@ -12,4 +16,15 @@ __all__ = [
     "tsvector_literal",
 ]
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
+
+
+def __getattr__(name):
+    # The store needs psycopg, whose import fails on machines without the
+    # PostgreSQL client library. Load it only when it is used, so the
+    # tokenizer works everywhere.
+    if name in ("HybridStore", "SearchResult"):
+        from . import store
+
+        return getattr(store, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
