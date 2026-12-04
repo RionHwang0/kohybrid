@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from psycopg import sql
 
+from . import bm25
 from .pgtext import tsquery_literal, tsvector_literal
 from .tokenizer import KoreanTokenizer
 
@@ -22,6 +23,7 @@ _DISTANCE_OPERATORS = {
 }
 
 SEARCH_MODES = ("hybrid", "keyword", "vector")
+RANKINGS = ("bm25", "ts_rank")
 
 
 @dataclass
@@ -71,6 +73,13 @@ class HybridStore:
             models that embed queries differently from passages.
         tokenizer: Tokenizer to use. Defaults to ``KoreanTokenizer()``.
         distance: ``"cosine"`` (default), ``"l2"`` or ``"inner_product"``.
+        ranking: Keyword ranking. ``"bm25"`` (default) weighs rare words
+            higher using collection statistics kept by triggers;
+            ``"ts_rank"`` uses PostgreSQL's built-in ranking and needs no
+            helper tables. Tables created with kohybrid 0.1 need
+            :meth:`enable_bm25` once before using ``"bm25"``.
+        bm25_k1, bm25_b: BM25 term-frequency saturation and length
+            normalization parameters.
     """
 
     def __init__(
@@ -83,9 +92,14 @@ class HybridStore:
         embed_query: Optional[Callable[[str], Embedding]] = None,
         tokenizer: Optional[KoreanTokenizer] = None,
         distance: str = "cosine",
+        ranking: str = "bm25",
+        bm25_k1: float = bm25.DEFAULT_K1,
+        bm25_b: float = bm25.DEFAULT_B,
     ) -> None:
         if distance not in _DISTANCE_OPERATORS:
             raise ValueError(f"distance must be one of {sorted(_DISTANCE_OPERATORS)}")
+        if ranking not in RANKINGS:
+            raise ValueError(f"ranking must be one of {RANKINGS}")
         self.conn = conn
         self.table = table
         self._table = _table_identifier(table)
@@ -94,6 +108,10 @@ class HybridStore:
         self.embed_query = embed_query
         self.tokenizer = tokenizer or KoreanTokenizer()
         self.distance = distance
+        self.ranking = ranking
+        self.bm25_k1 = float(bm25_k1)
+        self.bm25_b = float(bm25_b)
+        self._bm25 = bm25.Bm25Names(table)
 
     # ------------------------------------------------------------------ schema
 
@@ -136,11 +154,49 @@ class HybridStore:
                         exists, sql.Identifier(f"{name}_embedding_idx"), self._table, sql.SQL(opclass)
                     )
                 )
+            if self.ranking == "bm25":
+                self._setup_bm25(cur, rebuild=False)
+        self.conn.commit()
+
+    def _setup_bm25(self, cur, *, rebuild: bool) -> None:
+        for statement in bm25.setup_statements(self._table, self._bm25):
+            cur.execute(statement)
+        if not rebuild:
+            cur.execute(sql.SQL("SELECT count(*) FROM {}").format(self._bm25.stats))
+            rebuild = cur.fetchone()[0] == 0
+        if rebuild:
+            for statement in bm25.rebuild_statements(self._table, self._bm25):
+                cur.execute(statement)
+
+    def enable_bm25(self) -> None:
+        """Create BM25 statistics and triggers for an existing table.
+
+        Safe to run more than once. Use it to upgrade a table created with
+        kohybrid 0.1 or with ``ranking="ts_rank"``. It scans the whole table
+        once and briefly blocks writes while it does.
+        """
+        with self.conn.cursor() as cur:
+            self._setup_bm25(cur, rebuild=True)
+        self.conn.commit()
+
+    def rebuild_bm25_stats(self) -> None:
+        """Recompute BM25 statistics from the table.
+
+        Triggers keep the statistics current, so this is only needed after
+        bulk operations that skip triggers (``TRUNCATE``,
+        ``session_replication_role = replica``).
+        """
+        with self.conn.cursor() as cur:
+            for statement in bm25.rebuild_statements(self._table, self._bm25):
+                cur.execute(statement)
         self.conn.commit()
 
     def drop_table(self) -> None:
+        """Drop the table and kohybrid's BM25 helper objects."""
         with self.conn.cursor() as cur:
             cur.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(self._table))
+            for statement in bm25.drop_statements(self._table, self._bm25, table_exists=False):
+                cur.execute(statement)
         self.conn.commit()
 
     # ------------------------------------------------------------------ write
@@ -185,30 +241,29 @@ class HybridStore:
                     raise ValueError(f"expected embeddings of size {self.dimensions}, got {len(e)}")
 
         lexemes = self.tokenizer.tokenize_batch(texts)
+        tsvectors = [tsvector_literal(lx) for lx in lexemes]
+        metadata_json = [json.dumps(m, ensure_ascii=False) for m in metadatas]
         if use_vectors:
             statement = sql.SQL(
                 "INSERT INTO {} (id, content, metadata, tsv, embedding) "
-                "VALUES (%s, %s, %s::jsonb, %s::tsvector, %s::vector) "
+                "SELECT i, c, m::jsonb, t::tsvector, e::vector "
+                "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], %s::text[]) AS r(i, c, m, t, e) "
                 "ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, "
                 "metadata = EXCLUDED.metadata, tsv = EXCLUDED.tsv, embedding = EXCLUDED.embedding"
             ).format(self._table)
-            rows = [
-                (i, t, json.dumps(m, ensure_ascii=False), tsvector_literal(lx), _vector_literal(e))
-                for i, t, m, lx, e in zip(ids, texts, metadatas, lexemes, embeddings)
-            ]
+            columns = [ids, texts, metadata_json, tsvectors, [_vector_literal(e) for e in embeddings]]
         else:
             statement = sql.SQL(
-                "INSERT INTO {} (id, content, metadata, tsv) VALUES (%s, %s, %s::jsonb, %s::tsvector) "
+                "INSERT INTO {} (id, content, metadata, tsv) "
+                "SELECT i, c, m::jsonb, t::tsvector "
+                "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[]) AS r(i, c, m, t) "
                 "ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, "
                 "metadata = EXCLUDED.metadata, tsv = EXCLUDED.tsv"
             ).format(self._table)
-            rows = [
-                (i, t, json.dumps(m, ensure_ascii=False), tsvector_literal(lx))
-                for i, t, m, lx in zip(ids, texts, metadatas, lexemes)
-            ]
+            columns = [ids, texts, metadata_json, tsvectors]
         with self.conn.cursor() as cur:
             for start in range(0, n, batch_size):
-                cur.executemany(statement, rows[start : start + batch_size])
+                cur.execute(statement, [column[start : start + batch_size] for column in columns])
         self.conn.commit()
         return ids
 
@@ -277,7 +332,8 @@ class HybridStore:
         if use_vector and not self.dimensions:
             raise ValueError(f"mode {mode!r} needs a store created with dimensions")
 
-        tsquery = tsquery_literal(self.tokenizer.tokenize(query), "|" if match == "any" else "&")
+        query_lexemes = list(dict.fromkeys(self.tokenizer.tokenize(query)))
+        tsquery = tsquery_literal(query_lexemes, "|" if match == "any" else "&")
         if use_keyword and not tsquery:
             if mode == "keyword":
                 return []
@@ -311,14 +367,18 @@ class HybridStore:
             ctes.append(sql.SQL("vec AS (SELECT NULL::text AS id, NULL::bigint AS rank WHERE false)"))
         if use_keyword:
             params["tsquery"] = tsquery
-            ctes.append(
-                sql.SQL(
-                    "kw AS (SELECT id, row_number() OVER (ORDER BY ts_rank(tsv, qq.q, 1) DESC, id) AS rank "
-                    "FROM {table}, (SELECT CAST(%(tsquery)s AS tsquery) AS q) AS qq "
-                    "WHERE tsv @@ qq.q AND {where} "
-                    "ORDER BY ts_rank(tsv, qq.q, 1) DESC, id LIMIT %(n)s)"
-                ).format(table=self._table, where=where_filter)
-            )
+            if self.ranking == "bm25":
+                params.update(lexemes=query_lexemes, k1=self.bm25_k1, b=self.bm25_b)
+                ctes.append(bm25.keyword_cte(self._table, self._bm25, where_filter))
+            else:
+                ctes.append(
+                    sql.SQL(
+                        "kw AS (SELECT id, row_number() OVER (ORDER BY ts_rank(tsv, qq.q, 1) DESC, id) AS rank "
+                        "FROM {table}, (SELECT CAST(%(tsquery)s AS tsquery) AS q) AS qq "
+                        "WHERE tsv @@ qq.q AND {where} "
+                        "ORDER BY ts_rank(tsv, qq.q, 1) DESC, id LIMIT %(n)s)"
+                    ).format(table=self._table, where=where_filter)
+                )
         else:
             ctes.append(sql.SQL("kw AS (SELECT NULL::text AS id, NULL::bigint AS rank WHERE false)"))
 

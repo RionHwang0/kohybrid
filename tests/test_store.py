@@ -174,3 +174,108 @@ def test_invalid_arguments(conn):
         HybridStore(conn, "a.b.c")
     with pytest.raises(ValueError):
         HybridStore(conn, "t", distance="dot")
+
+
+# ---------------------------------------------------------------- BM25
+
+
+def bm25_state(conn, store):
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT lexeme, df FROM {store.table}_bm25_terms WHERE df > 0 ORDER BY lexeme")
+        terms = dict(cur.fetchall())
+        cur.execute(f"SELECT n_docs, total_len FROM {store.table}_bm25_stats")
+        stats = cur.fetchone()
+        cur.execute(f"SELECT doc_id, lexeme, tf, dl FROM {store.table}_bm25_postings ORDER BY 1, 2")
+        postings = cur.fetchall()
+        cur.execute(
+            f"SELECT d.id, x.lexeme, GREATEST(cardinality(x.positions), 1), "
+            f"(SELECT sum(GREATEST(cardinality(u.positions), 1)) FROM unnest(d.tsv) u) "
+            f"FROM {store.table} d, unnest(d.tsv) x ORDER BY 1, 2"
+        )
+        assert postings == cur.fetchall()
+    return terms, stats
+
+
+def expected_state(store, texts):
+    lexemes = store.tokenizer.tokenize_batch(texts)
+    terms = {}
+    for doc in lexemes:
+        for lexeme in set(doc):
+            terms[lexeme] = terms.get(lexeme, 0) + 1
+    return terms, (len(texts), sum(len(doc) for doc in lexemes))
+
+
+def test_bm25_stats_follow_writes(store, conn):
+    texts = {d[0]: d[1] for d in DOCS}
+    assert bm25_state(conn, store) == expected_state(store, list(texts.values()))
+
+    store.add(["부산은 대한민국 제2의 도시이다."], ids=["seoul"])  # upsert
+    texts["seoul"] = "부산은 대한민국 제2의 도시이다."
+    store.add(["서울 서울 서울"], ids=["new"])  # insert
+    texts["new"] = "서울 서울 서울"
+    store.delete(["kimchi"])
+    del texts["kimchi"]
+    assert bm25_state(conn, store) == expected_state(store, list(texts.values()))
+
+    # Writes that bypass kohybrid are tracked too.
+    with conn.cursor() as cur:
+        cur.execute(f"DELETE FROM {store.table} WHERE id = 'pg'")
+    conn.commit()
+    del texts["pg"]
+    assert bm25_state(conn, store) == expected_state(store, list(texts.values()))
+
+    store.rebuild_bm25_stats()
+    assert bm25_state(conn, store) == expected_state(store, list(texts.values()))
+
+
+def test_bm25_prefers_rare_terms(conn):
+    table = f"kohybrid_test_{uuid.uuid4().hex[:8]}"
+    docs = [
+        ("common", "검색 검색 검색 데이터베이스"),
+        ("rare", "검색 형태소분석기"),
+    ] + [(f"filler{i}", f"검색 문서 {i}") for i in range(8)]
+    results = {}
+    for ranking in ("bm25", "ts_rank"):
+        s = HybridStore(conn, f"{table}_{ranking}", ranking=ranking)
+        s.create_table()
+        try:
+            s.add([d[1] for d in docs], ids=[d[0] for d in docs])
+            results[ranking] = ids(s.search("검색 형태소분석기", k=2, mode="keyword"))
+        finally:
+            s.drop_table()
+    # "검색" appears everywhere; the rare word decides under BM25.
+    assert results["bm25"][0] == "rare"
+
+
+def test_enable_bm25_on_existing_table(conn):
+    table = f"kohybrid_test_{uuid.uuid4().hex[:8]}"
+    legacy = HybridStore(conn, table, ranking="ts_rank")
+    legacy.create_table()
+    try:
+        legacy.add(["한라산은 대한민국에서 가장 높은 산이다.", "서울은 수도이다."], ids=["halla", "seoul"])
+        upgraded = HybridStore(conn, table)
+        upgraded.enable_bm25()
+        upgraded.enable_bm25()  # idempotent
+        assert bm25_state(conn, upgraded) == expected_state(
+            upgraded, ["한라산은 대한민국에서 가장 높은 산이다.", "서울은 수도이다."]
+        )
+        assert ids(upgraded.search("높은 산", mode="keyword")) == ["halla"]
+    finally:
+        legacy.drop_table()
+    with conn.cursor() as cur:
+        cur.execute("SELECT to_regclass(%s)", (f"{table}_bm25_terms",))
+        assert cur.fetchone()[0] is None
+
+
+def test_bm25_on_empty_table(conn):
+    s = HybridStore(conn, f"kohybrid_test_{uuid.uuid4().hex[:8]}")
+    s.create_table()
+    try:
+        assert s.search("서울", mode="keyword") == []
+    finally:
+        s.drop_table()
+
+
+def test_invalid_ranking(conn):
+    with pytest.raises(ValueError):
+        HybridStore(conn, "t", ranking="tfidf")
