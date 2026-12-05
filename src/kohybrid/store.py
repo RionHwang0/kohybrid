@@ -191,6 +191,26 @@ class HybridStore:
                 cur.execute(statement)
         self.conn.commit()
 
+    def storage_usage(self) -> Dict[str, int]:
+        """Return bytes allocated to each store relation, including indexes and TOAST.
+
+        Works with keyword-only and vector stores, including older tables that
+        have no BM25 helpers. Sizes are PostgreSQL's current physical allocation.
+        """
+        relations = {"documents": self._table, "terms": self._bm25.terms,
+                     "postings": self._bm25.postings, "stats": self._bm25.stats}
+        names = [identifier.as_string(self.conn) for identifier in relations.values()]
+        with self.conn.cursor() as cur:
+            cur.execute(
+                "SELECT pg_total_relation_size(to_regclass(name)) "
+                "FROM unnest(%s::text[]) WITH ORDINALITY AS r(name, ord) ORDER BY ord",
+                (names,),
+            )
+            sizes = [row[0] for row in cur.fetchall()]
+        if sizes[0] is None:
+            raise ValueError(f"Documents table {self.table!r} does not exist")
+        return {role: size for role, size in zip(relations, sizes) if size is not None}
+
     def drop_table(self) -> None:
         """Drop the table and kohybrid's BM25 helper objects."""
         with self.conn.cursor() as cur:

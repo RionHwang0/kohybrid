@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+import uuid
 
 import psycopg
 
@@ -158,11 +159,11 @@ def main():
             ),
         }
 
-        store = HybridStore(conn, "kohybrid_bench_bm25", tokenizer=tokenizer)
-        store.drop_table()
+        store = HybridStore(conn, f"kohybrid_bench_{uuid.uuid4().hex[:12]}", tokenizer=tokenizer)
         store.create_table()
         try:
             store.add(paragraphs, ids=[str(pid) for pid in range(len(paragraphs))])
+            print("Allocated bytes including indexes:", store.storage_usage())
             results["kohybrid BM25 (HybridStore)"] = evaluate_store(store, texts, gold)
         finally:
             store.drop_table()

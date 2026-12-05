@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- Measure PostgreSQL storage for the documents table, indexes and BM25 helpers with `HybridStore.storage_usage()`. Added a managed-database example and footprint reporting to the KorQuAD benchmark.
+
 ## 0.2.1
 
 - `import kohybrid` no longer imports psycopg. `KoreanTokenizer` and the

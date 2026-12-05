@@ -279,3 +279,23 @@ def test_bm25_on_empty_table(conn):
 def test_invalid_ranking(conn):
     with pytest.raises(ValueError):
         HybridStore(conn, "t", ranking="tfidf")
+
+
+@pytest.mark.parametrize("ranking", ["ts_rank", "bm25"])
+def test_storage_measures_physical_relations(conn, ranking):
+    table = "kh_storage_" + uuid.uuid4().hex[:10]
+    store = HybridStore(conn, table, ranking=ranking)
+    with pytest.raises(ValueError, match="does not exist"):
+        store.storage_usage()
+    store.create_table()
+    try:
+        store.add(["한국어 검색"], ids=["doc"])
+        sizes = store.storage_usage()
+        expected = {"documents"} if ranking == "ts_rank" else {"documents", "terms", "postings", "stats"}
+        assert set(sizes) == expected
+        assert all(size > 0 for size in sizes.values())
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_total_relation_size(%s::regclass)", (table,))
+            assert sizes["documents"] == cur.fetchone()[0]
+    finally:
+        store.drop_table()

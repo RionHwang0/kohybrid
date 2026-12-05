@@ -131,6 +131,26 @@ Lexemes are passed as `tsvector`/`tsquery` literals rather than through
 (`C++`, hyphenated words). A user dictionary can be added by passing your
 own `kiwipiepy.Kiwi` instance: `KoreanTokenizer(kiwi=my_kiwi)`.
 
+## Deploy to managed PostgreSQL
+
+Install `kohybrid[binary]` and supply your PostgreSQL connection string via
+`DATABASE_URL`. Keep the provider's TLS settings in the connection string.
+Run [the example](examples/managed_postgres.py) with a role allowed to
+create tables in the target schema. It inserts two sample documents into
+a uniquely named table, searches them, reports the allocated bytes and drops
+only that example table. Keyword-only mode works on standard PostgreSQL.
+For embeddings, enable pgvector through your provider and pass your model
+and vector size to the store.
+
+```sh
+python examples/managed_postgres.py
+```
+
+`store.storage_usage()` returns the documents, term, postings and statistics
+relations that exist, each including its indexes and TOAST. Combine those
+bytes with your provider's storage pricing. Compute, backups, network and
+embedding charges depend on the deployment.
+
 ## Benchmark
 
 Keyword retrieval on [KorQuAD 1.0](https://korquad.github.io/) dev: for each
