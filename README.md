@@ -218,3 +218,25 @@ KorQuAD 1.0 기준으로 PostgreSQL 기본 설정보다 Recall@1이 0.720에서 
 제공합니다.
 
 설계 배경과 벤치마크는 [블로그 글](https://ai-dev.selfdeveloper01.com/posts/korean-hybrid-search-postgresql/)에 정리했습니다. 버그 제보와 제안은 이슈로 남겨 주세요.
+
+## Korean paraphrase retrieval
+
+We indexed 49 distinct Korean policy-news titles and asked 12 fixed paraphrased questions. Each question has one expected news ID. All modes used the same database and titles. The reference run uses PostgreSQL 16.2 with pgvector and multilingual MiniLM (384 dimensions, two CPU threads). The following are warm, end-to-end search times including query embedding for the vector and hybrid modes.
+
+| Mode | Expected title in top 5 | p95, 60 calls |
+| --- | --- | --- |
+| Keyword | 7/12 | 0.93 ms |
+| Vector | 8/12 | 8.29 ms |
+| Hybrid | 11/12 | 8.90 ms |
+
+For the GMO labelling question, keyword search missed, vector ranked the target second and hybrid ranked it fourth. Hybrid recovered the rehabilitation-training result missed by vector search. All modes missed the administrative-city budget question. Main-table indexes occupied 184 KiB in total, including 112 KiB for HNSW and 32 KiB for the text GIN index. The four relations including indexes occupied 552 KiB in total. The small title set and machine-specific timings limit comparisons with production.
+
+With a local database and pgvector installed, set `DATABASE_URL`, then run the commands below. The script creates and drops its own temporary evaluation tables.
+
+```sh
+python -m pip install 'kohybrid[binary]==0.3.0' fastembed
+curl -fLO https://raw.githubusercontent.com/RionHwang0/hwp-parser-bench/9ca96c43300b2eb05b421ee18e2fc2ce0bcfc552/corpus/public/manifest.json
+python benchmarks/paraphrase_titles.py manifest.json
+```
+
+[Queries and expected IDs](benchmarks/paraphrase_queries.json) · [Recorded metrics and per-query ranks](benchmarks/paraphrase_results.json)
